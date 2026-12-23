@@ -343,3 +343,109 @@ go.onclick = async () => {
 </script>
 </body>
 </html>
+].c.x) / 2, y: (live[0].c.y + live[1].c.y) / 2, k };
+    if (k >= 1) { takePhoto(); capturedAt = now; flash = 1; progress = null; setMode('captured'); return; }
+  } else pinchSince = 0;
+
+  // Snow: fist, then open, per hand
+  for (const t of live) {
+    if (t.fistFrames >= 3) t.fistAt = now;
+    if (t.openFrames === 3 && now - t.fistAt < CFG.fistMemoryMs) {
+      burstSnow(t.c.x, t.s); t.fistAt = -1e9;
+    }
+  }
+}
+
+/* ===== MAIN LOOP ===== */
+const hint = document.getElementById('hint'), debug = document.getElementById('debug');
+const showDebug = location.search.includes('debug');
+if (showDebug) debug.classList.remove('hidden');
+let landmarker, lastVideoTime = -1, lastNow = performance.now(), fps = 0;
+
+function loop(now) {
+  requestAnimationFrame(loop);
+  const dt = Math.min(0.05, (now - lastNow) / 1000); lastNow = now;
+  if (!video.videoWidth) return;
+  frame = coverRect(video.videoWidth, video.videoHeight, canvas.width, canvas.height);
+
+  if (video.currentTime !== lastVideoTime) {
+    lastVideoTime = video.currentTime;
+    const result = landmarker.detectForVideo(video, now);
+    const hands = (result.landmarks || []).map(h => h.map(p => ({
+      x: frame.x + (mirrored ? 1 - p.x : p.x) * frame.w,
+      y: frame.y + p.y * frame.h
+    })));
+    step(hands, now);
+    fps = fps * 0.9 + (1 / Math.max(dt, 0.001)) * 0.1;
+  }
+
+  if (mode === 'live') {
+    drawVideo(ctx);
+    ctx.fillStyle = 'rgba(8,8,10,.28)';           // gentle cinematic dimming
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    drawLight(dt); drawSnow(dt, now); drawHearts(dt);
+  } else {
+    ctx.drawImage(photo, 0, 0, canvas.width, canvas.height);
+  }
+
+  if (progress) {                                  // thin "hold" ring
+    ctx.strokeStyle = 'rgba(255,255,255,.8)'; ctx.lineWidth = 2 * scale;
+    ctx.beginPath();
+    ctx.arc(progress.x, progress.y, 22 * scale, -1.571, -1.571 + 6.283 * Math.min(1, progress.k));
+    ctx.stroke();
+  }
+  if (flash > 0) {
+    ctx.fillStyle = `rgba(255,255,255,${flash * 0.6})`;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    flash -= dt * 4;
+  }
+  if (showDebug) debug.textContent = `mode ${mode}\nfps ${fps.toFixed(0)}\n` +
+    tracks.filter(t => now - t.seen < 100).map((t, i) =>
+      `hand ${i + 1}: ${Object.keys(t.g).filter(k => t.g[k]).join(' ') || '-'}`).join('\n');
+}
+
+/* ===== START: camera, model, fullscreen ===== */
+const go = document.getElementById('go'), msg = document.getElementById('msg');
+
+async function createLandmarker() {
+  const { FilesetResolver, HandLandmarker } = await import(`${MP}/vision_bundle.mjs`);
+  const files = await FilesetResolver.forVisionTasks(`${MP}/wasm`);
+  const make = delegate => HandLandmarker.createFromOptions(files, {
+    baseOptions: { modelAssetPath: MODEL, delegate },
+    runningMode: 'VIDEO', numHands: 2,
+    minHandDetectionConfidence: 0.6, minTrackingConfidence: 0.5
+  });
+  try { return await make('GPU'); } catch { return await make('CPU'); }
+}
+
+go.onclick = async () => {
+  go.disabled = true;
+  document.documentElement.requestFullscreen?.().catch(() => {});
+  let stage = 'camera';
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error('Open this page over https:// in Chrome.');
+    msg.textContent = 'Starting camera…';
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false
+    });
+    video.srcObject = stream;
+    await video.play();
+    mirrored = stream.getVideoTracks()[0].getSettings().facingMode !== 'environment';
+    stage = 'hand model';
+    msg.textContent = 'Loading hand model… the first time needs internet.';
+    landmarker = landmarker || await createLandmarker();
+    document.getElementById('start').classList.add('hidden');
+    hint.classList.remove('hidden');
+    setMode('live');
+    navigator.wakeLock?.request('screen').catch(() => {});
+    requestAnimationFrame(loop);
+  } catch (e) {
+    video.srcObject?.getTracks().forEach(t => t.stop());
+    msg.textContent = `Could not start the ${stage}: ${e.name} - ${e.message}`;
+    go.textContent = 'TRY AGAIN';
+    go.disabled = false;
+  }
+};
+</script>
+</body>
+</html>
